@@ -230,6 +230,7 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia, allProfiles,
   const [search, setSearch] = useState("");
   const [filterTemp, setFilterTemp] = useState("");
   const [filterInvitato, setFilterInvitato] = useState("tutti");
+  const [filterMembro, setFilterMembro] = useState(""); // solo modalita' Team: "" = tutti i membri
   const [toast, setToast] = useState(null);
 
   function showToast(msg, color="#22d3ee") { setToast({msg,color}); setTimeout(()=>setToast(null),2800); }
@@ -362,8 +363,16 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia, allProfiles,
     const matchSearch = !q || (p.nome+" "+p.cognome+" "+(p.citta||"")).toLowerCase().includes(q);
     const matchTemp = !filterTemp || p.temperatura === filterTemp;
     const matchInvitato = filterInvitato==="tutti" || (filterInvitato==="invitati"?p.invitato:!p.invitato);
-    return matchSearch && matchTemp && matchInvitato;
+    const matchMembro = modo!=="team" || !filterMembro || p.user_id===filterMembro;
+    return matchSearch && matchTemp && matchInvitato && matchMembro;
   });
+
+  // Opzioni del filtro membro: solo chi ha davvero nomi in lista (niente voci vuote), con il numero.
+  const membriConNomi = modo==="team"
+    ? Object.entries(lista.reduce((acc,p)=>{ acc[p.user_id]=(acc[p.user_id]||0)+1; return acc; },{}))
+        .map(([id,n])=>({ id, n, nome: proprietarioDi({user_id:id})||"Senza nome" }))
+        .sort((a,b)=>a.nome.localeCompare(b.nome,"it"))
+    : [];
 
   const invitati = filtered.filter(p=>p.invitato);
   const daInvitare = filtered.filter(p=>!p.invitato);
@@ -381,7 +390,7 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia, allProfiles,
           {hasTeam && (
             <div style={{display:"flex",background:"var(--bg3)",borderRadius:10,padding:4,border:"1px solid var(--border)"}}>
               {[{id:"personale",label:"Personale"},{id:"team",label:"Team"}].map(m=>(
-                <button key={m.id} onClick={()=>setModo(m.id)}
+                <button key={m.id} onClick={()=>{setModo(m.id);setFilterMembro("");}}
                   style={{padding:"6px 14px",borderRadius:8,border:"none",cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit",background:modo===m.id?"var(--bg4)":"transparent",color:modo===m.id?"var(--a2)":"var(--muted)",boxShadow:modo===m.id?"inset 0 0 0 1px var(--sidebar-border)":"none"}}>
                   {m.label}
                 </button>
@@ -412,6 +421,12 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia, allProfiles,
           <option value="da_invitare">Da invitare</option>
           <option value="invitati">Gia invitati</option>
         </select>
+        {modo==="team" && (
+          <select value={filterMembro} onChange={e=>setFilterMembro(e.target.value)} style={{flex:1,minWidth:170}}>
+            <option value="">Tutti i membri</option>
+            {membriConNomi.map(m=><option key={m.id} value={m.id}>{m.nome} ({m.n})</option>)}
+          </select>
+        )}
       </div>
 
       {loading
