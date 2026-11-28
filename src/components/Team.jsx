@@ -394,6 +394,7 @@ function TreeCanvas({ memberId, memberNome, memberCognome, memberEmail, allMembe
 // ══════════════════════════════════════════════════════════════
 // MAPPA TEAM — geocoding gratuito (Nominatim) + Leaflet, cache in memoria per sessione
 // ══════════════════════════════════════════════════════════════
+const CARTO_KEY = "cb1_5hbo_1_9f063b175b88182c19c32e5e";
 const geocodeCache = {};
 async function geocodeCitta(nomeCitta) {
   const key = nomeCitta.trim().toLowerCase();
@@ -453,7 +454,9 @@ function MappaTeam({ downline, dlProspects }) {
   useEffect(() => {
     if (!mapDivRef.current || mapInstance.current) return;
     mapInstance.current = L.map(mapDivRef.current, { zoomControl: true }).setView([42.5, 12.5], 5.5);
-    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+    // Da novembre 2026 CARTO vuole una API key (gratuita, account Luigi): senza, al posto della
+    // mappa compare la filigrana "API KEY REQUIRED". La chiave e' pubblica per natura (gira nel browser).
+    L.tileLayer("https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=" + CARTO_KEY, {
       attribution: '&copy; OpenStreetMap &copy; CARTO',
       maxZoom: 18,
     }).addTo(mapInstance.current);
