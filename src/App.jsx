@@ -61,7 +61,10 @@ async function sbFetch(path, opts = {}) {
   return text ? JSON.parse(text) : null;
 }
 
-const sbSignUp  = (email, pw)      => sbFetch("/auth/v1/signup", { method:"POST", body:JSON.stringify({ email, password:pw }) });
+// `dati` finisce in user_metadata dell'utente Supabase. Serve a non perdere sponsor e anagrafica
+// quando il profilo NON viene creato subito (conferma email attiva, link scaduto, errore a meta'):
+// al primo login il profilo mancante si ricostruisce da qui invece di nascere orfano.
+const sbSignUp  = (email, pw, dati) => sbFetch("/auth/v1/signup", { method:"POST", body:JSON.stringify({ email, password:pw, data:dati||{} }) });
 const sbSignIn  = (email, pw)      => sbFetch("/auth/v1/token?grant_type=password", { method:"POST", body:JSON.stringify({ email, password:pw }) });
 
 // ─── Rinnovo del token di accesso ──────────────────────────────────────────
@@ -116,20 +119,66 @@ const sbGetProfile      = (tok, uid)        => sbFetch("/rest/v1/profiles?id=eq.
 const sbCreateProfile   = (tok, row)        => sbFetch("/rest/v1/profiles", { method:"POST", _token:tok, body:JSON.stringify(row) });
 const sbUpdateProfile   = (tok, uid, row)   => sbFetch("/rest/v1/profiles?id=eq."+uid, { method:"PATCH", _token:tok, body:JSON.stringify(row) });
 const sbGetDownline     = (tok)             => sbFetch("/rest/v1/profiles?select=*&positioned_under=not.is.null", { _token:tok });
-const sbGetAllProfiles  = (tok)             => sbFetch("/rest/v1/profiles?select=*", { _token:tok });
-const sbGetDownlineProspects = (tok, uids)  => sbFetch("/rest/v1/prospects?select=*&user_id=in.("+uids.join(",")+")", { _token:tok });
+// ─── Letture "tutta la tabella": SEMPRE a pagine ────────────────────────────
+// Supabase restituisce al massimo N righe per richiesta (Max rows, default 1000) e TAGLIA IL
+// RESTO SENZA ERRORE. Finche' profili e prospect erano pochi non si vedeva; superata la soglia,
+// gli ultimi arrivati sparivano dal CRM: nuovi iscritti assenti da Membri, prospect di un membro
+// invisibili al suo upline. Qui si chiede pagina dopo pagina finche' arriva una pagina vuota
+// (non "finche' una pagina e' corta": se Max rows e' piu' basso di PAGINA ci si fermerebbe
+// troppo presto). order=id rende l'ordine stabile tra una pagina e l'altra.
+async function sbFetchTutto(path, tok) {
+  const PAGINA = 1000;
+  const tutte = [];
+  let offset = 0;
+  for (let giri = 0; giri < 500; giri++) {
+    const righe = await sbFetch(path + (path.includes("?") ? "&" : "?") + "order=id&limit=" + PAGINA + "&offset=" + offset, { _token:tok });
+    if (!righe || righe.length === 0) break;
+    tutte.push(...righe);
+    offset += righe.length;
+  }
+  return tutte;
+}
+const sbGetAllProfiles  = (tok)             => sbFetchTutto("/rest/v1/profiles?select=*", tok);
+// A blocchi di 80 utenti: oltre all'URL che diventerebbe troppo lungo con un team grande,
+// ogni blocco viene comunque letto a pagine.
+const sbGetDownlineProspects = async (tok, uids) => {
+  const tutti = [];
+  for (let i = 0; i < uids.length; i += 80) {
+    tutti.push(...await sbFetchTutto("/rest/v1/prospects?select=*&user_id=in.(" + uids.slice(i, i + 80).join(",") + ")", tok));
+  }
+  return tutti;
+};
 const sbGetProfileByRef = (tok, code)       => sbFetch("/rest/v1/profiles?referral_code=eq."+code+"&select=*", { _token:tok });
 const sbLinkDownline    = (tok, uid, uplineId) => sbFetch("/rest/v1/profiles?id=eq."+uid, { method:"PATCH", _token:tok, body:JSON.stringify({ upline_id:uplineId }) });
 const sbPositionMember  = (tok, uid, positionedUnder) => sbFetch("/rest/v1/profiles?id=eq."+uid, { method:"PATCH", _token:tok, body:JSON.stringify({ positioned_under:positionedUnder }) });
-const sbGetPositions    = (tok)             => sbFetch("/rest/v1/team_positions?select=*", { _token:tok });
-const sbSetPosition     = (tok, uplineId, memberId, team) => sbFetch("/rest/v1/team_positions", { method:"POST", _token:tok, headers:{"Prefer":"resolution=merge-duplicates"}, body:JSON.stringify({ upline_id:uplineId, member_id:memberId, team }) });
+const sbGetPositions    = (tok)             => sbFetchTutto("/rest/v1/team_positions?select=*", tok);
+// Upsert VERO sulla coppia (upline_id, member_id). Prima mancava on_conflict: PostgREST fa il merge
+// solo sulla chiave primaria, quindi ogni cambio di gamba AGGIUNGEVA una riga invece di sostituirla,
+// e la gamba "vera" dipendeva da quale duplicato find() trovava per primo.
+// RICHIEDE il vincolo UNIQUE(upline_id, member_id) su team_positions (SQL in CLAUDE.md).
+const sbSetPosition     = (tok, uplineId, memberId, team) => sbFetch("/rest/v1/team_positions?on_conflict=upline_id,member_id", { method:"POST", _token:tok, headers:{"Prefer":"resolution=merge-duplicates,return=representation"}, body:JSON.stringify({ upline_id:uplineId, member_id:memberId, team }) });
+const sbDeletePosition  = (tok, uplineId, memberId) => sbFetch("/rest/v1/team_positions?upline_id=eq."+uplineId+"&member_id=eq."+memberId, { method:"DELETE", _token:tok });
+
+// Profilo ricostruito dai dati salvati alla registrazione (user_metadata). Usato al login quando il
+// profilo manca o e' nato senza sponsor. Lo sponsor si risolve dal codice: se non esiste piu', null.
+async function datiProfiloDaRegistrazione(tok, user) {
+  const md = (user && user.user_metadata) || {};
+  let uplineId = null;
+  if (md.ref) {
+    try {
+      const trovati = await sbGetProfileByRef(tok, String(md.ref).trim());
+      if (trovati && trovati[0] && trovati[0].id !== user.id) uplineId = trovati[0].id;
+    } catch (e) {}
+  }
+  return { nome: md.nome || null, cognome: md.cognome || null, citta: md.citta || null, uplineId };
+}
 
 // Eventi helpers
 const LUDOVICO_ID = "6a24d654-bfb2-40c7-86b1-80fe6142e86b";
 const sbListEventi       = (tok)            => sbFetch("/rest/v1/eventi?select=*&order=data.desc", { _token:tok });
 const sbInsertEvento     = (tok, row)       => sbFetch("/rest/v1/eventi", { method:"POST", _token:tok, body:JSON.stringify(row) });
 const sbDeleteEvento     = (tok, id)        => sbFetch("/rest/v1/eventi?id=eq."+id, { method:"DELETE", _token:tok });
-const sbListEventoPersone = (tok, eventoId) => sbFetch("/rest/v1/evento_persone?select=*"+(eventoId?("&evento_id=eq."+eventoId):""), { _token:tok });
+const sbListEventoPersone = (tok, eventoId) => sbFetchTutto("/rest/v1/evento_persone?select=*"+(eventoId?("&evento_id=eq."+eventoId):""), tok);
 const sbInsertEventoPersona = (tok, row)    => sbFetch("/rest/v1/evento_persone", { method:"POST", _token:tok, body:JSON.stringify(row) });
 const sbUpdateEventoPersona = (tok, id, row) => sbFetch("/rest/v1/evento_persone?id=eq."+id, { method:"PATCH", _token:tok, body:JSON.stringify(row) });
 const sbDeleteEventoPersona = (tok, id)     => sbFetch("/rest/v1/evento_persone?id=eq."+id, { method:"DELETE", _token:tok });
@@ -264,9 +313,11 @@ function AuthScreen({ onAuth }) {
     const params = new URLSearchParams(window.location.search);
     const ref = params.get("ref");
     if (ref) {
-      // Salva ref con timestamp — scade dopo 30 minuti
+      // Salva ref con scadenza di 7 giorni. Prima erano 10 minuti: chi apriva il link e finiva di
+      // compilare piu' tardi si registrava SENZA sponsor e in silenzio (il campo codice era nascosto
+      // perche' all'apertura il link era valido) -> profilo orfano, invisibile a tutti.
       localStorage.setItem("pending_ref", ref);
-      localStorage.setItem("pending_ref_expires", Date.now() + 10 * 60 * 1000);
+      localStorage.setItem("pending_ref_expires", Date.now() + 7 * 24 * 60 * 60 * 1000);
       setMode("signup");
     }
 
@@ -358,20 +409,33 @@ function AuthScreen({ onAuth }) {
     if (!email.trim() || !pass.trim()) { setErr("Compila email e password"); return; }
     if (mode === "signup" && (!nome.trim() || !cognome.trim())) { setErr("Compila nome e cognome"); return; }
     if (mode === "signup" && !citta.trim()) { setErr("Inserisci la tua città"); return; }
-    if (mode === "signup" && !hasPendingRef && !sponsorCode.trim()) { setErr("Inserisci il codice sponsor — non puoi registrarti senza."); return; }
+    // Il link si ricontrolla AL MOMENTO dell'invio, non solo all'apertura della pagina: se nel
+    // frattempo e' scaduto si mostra il campo codice invece di registrare la persona senza sponsor.
+    const refStorage = localStorage.getItem("pending_ref");
+    const refScadenza = localStorage.getItem("pending_ref_expires");
+    const refLink = (refStorage && refScadenza && Date.now() < Number(refScadenza)) ? refStorage : null;
+    if (mode === "signup" && !refLink && !sponsorCode.trim()) {
+      if (hasPendingRef) { setHasPendingRef(false); setErr("Il link di invito e' scaduto: inserisci il codice sponsor (lo trova chi ti ha invitato nel suo Profilo)."); return; }
+      setErr("Inserisci il codice sponsor — non puoi registrarti senza."); return;
+    }
     setLoading(true); setErr(""); setMsg("");
     try {
       if (mode === "signup") {
-        const res = await sbSignUp(email, pass);
+        const refUsato = refLink || sponsorCode.trim().toLowerCase();
+        const res = await sbSignUp(email, pass, { nome:nome.trim(), cognome:cognome.trim(), citta:citta.trim(), ref:refUsato });
         if (res && res.access_token) {
           const tok    = res.access_token;
           const userId = res.user.id;
-          const pendingRef = localStorage.getItem("pending_ref");
-          const pendingExpires = localStorage.getItem("pending_ref_expires");
           let uplineId = null;
-          if (pendingRef && pendingExpires && Date.now() < Number(pendingExpires)) {
-            const profiles = await sbGetProfileByRef(tok, pendingRef);
-            if (profiles && profiles.length > 0) uplineId = profiles[0].id;
+          if (refLink) {
+            const profiles = await sbGetProfileByRef(tok, refLink);
+            if (profiles && profiles.length > 0) {
+              uplineId = profiles[0].id;
+            } else {
+              setErr("Il link di invito non e' valido. Chiedi un link nuovo a chi ti ha invitato.");
+              setLoading(false);
+              return;
+            }
           } else if (sponsorCode.trim()) {
             const profiles = await sbGetProfileByRef(tok, sponsorCode.trim().toLowerCase());
             if (profiles && profiles.length > 0) {
@@ -390,7 +454,11 @@ function AuthScreen({ onAuth }) {
           if (remember) localStorage.setItem("becrm_session", JSON.stringify(authData));
           onAuth(authData);
         } else {
-          setErr("Registrazione ok! Ora accedi.");
+          // Nessun token = Supabase chiede di confermare l'email. Lo sponsor NON si perde: e' nei
+          // metadati dell'utente e il profilo viene creato al primo accesso.
+          localStorage.removeItem("pending_ref");
+          localStorage.removeItem("pending_ref_expires");
+          setMsg("Registrazione fatta! Conferma l'email che ti abbiamo mandato, poi accedi.");
           setMode("login");
         }
       } else {
@@ -408,8 +476,21 @@ function AuthScreen({ onAuth }) {
           const userId = res.user.id;
           let profile  = await sbGetProfile(tok, userId);
           if (!profile || profile.length === 0) {
-            await sbCreateProfile(tok, { id:userId, email });
+            // Profilo mai creato (conferma email, errore a meta' registrazione): lo si ricostruisce
+            // dai dati della registrazione, sponsor compreso. Prima nasceva vuoto e orfano.
+            const d = await datiProfiloDaRegistrazione(tok, res.user);
+            await sbCreateProfile(tok, { id:userId, email, nome:d.nome, cognome:d.cognome, citta:d.citta, upline_id:d.uplineId, positioned_under:d.uplineId, marketer_unlocked:false });
             profile = await sbGetProfile(tok, userId);
+          } else if (!profile[0].upline_id && res.user?.user_metadata?.ref) {
+            // Profilo gia' esistente ma senza sponsor, con un codice salvato alla registrazione:
+            // lo si aggancia. Non tocca mai chi ha gia' uno sponsor, ne' il vertice (niente ref).
+            const d = await datiProfiloDaRegistrazione(tok, res.user);
+            if (d.uplineId) {
+              const patch = { upline_id:d.uplineId };
+              if (!profile[0].positioned_under) patch.positioned_under = d.uplineId;
+              await sbUpdateProfile(tok, userId, patch);
+              profile = await sbGetProfile(tok, userId);
+            }
           }
           const prof = profile?.[0]||null;
           if (prof && !isAttivo(prof)) {
@@ -1513,6 +1594,15 @@ export default function App() {
 
   async function positionInTree(memberId, targetNodeId, team) {
     try {
+      // Se la persona era gia' appesa a un altro nodo, la riga di gamba verso quel nodo va tolta:
+      // altrimenti getSquadraRelativeTo continua a contarla nella gamba del VECCHIO genitore
+      // (e' il caso Sara Zerulo di novembre). La gamba verso gli altri antenati si ricalcola da sola
+      // risalendo la nuova catena positioned_under.
+      const vecchio = downline.find(m=>m.id===memberId)?.positioned_under;
+      if (vecchio && vecchio !== targetNodeId) {
+        await sbDeletePosition(auth.token, vecchio, memberId);
+        setPositions(p=>p.filter(x=>!(x.member_id===memberId&&x.upline_id===vecchio)));
+      }
       await sbPositionMember(auth.token, memberId, targetNodeId);
       if (team) await sbSetPosition(auth.token, targetNodeId, memberId, team);
       setDownline(d=>d.map(m=>m.id===memberId?{...m,positioned_under:targetNodeId}:m));
@@ -1698,7 +1788,7 @@ export default function App() {
             {view==="lista" && <Lista prospects={listaDataSorted} total={listaMode==="team"?teamProspects.length:data.length} search={search} setSearch={setSearch} fFase={fFase} setFFase={setFFase} fFonte={fFonte} setFFonte={setFFonte} fCiclo={fCiclo} setFCiclo={setFCiclo} fCitta={fCitta} setFCitta={setFCitta} fInteresse={fInteresse} setFInteresse={setFInteresse} fPercorso={fPercorso} setFPercorso={setFPercorso} fMembro={fMembro} setFMembro={setFMembro} fSquadra={fSquadra} setFSquadra={setFSquadra} sortBy={sortBy} setSortBy={setSortBy} downline={downline} auth={auth} onOpen={openDetail} onAdd={openAdd} onToggleFase={toggleFaseGrid} onSaveNote={salvaNoteGrid} cronologia={cronologia} listaMode={listaMode} setListaMode={m=>{setListaMode(m);if(m==="personale"){setFMembro("");setFSquadra("");}}} hasTeam={dlProspects.length>0} />}
             {view==="stats"   && <Statistiche data={data} dlProspects={dlProspectsAttivi} auth={auth} allProfiles={allProfiles} positions={positions} />}
             {view==="team"    && <TeamView auth={auth} downline={downline} dlProspects={dlProspects} onAssignTeam={assignTeam} onAddManual={addDownlineManually} positions={positions} onOpenProspect={openDetail} onPositionInTree={positionInTree} onToggleLeader={toggleLeader} onToggleMarketer={toggleMarketerUnlocked} onSetStatoMembro={setStatoMembro} onRimborsaMembro={rimborsaMembro} />}
-            {view==="nomi"    && <ListaNomiView key={nomiRev} auth={auth} onInvitaProspect={invitaProspect} cronologia={cronologia} />}
+            {view==="nomi"    && <ListaNomiView key={nomiRev} auth={auth} onInvitaProspect={invitaProspect} cronologia={cronologia} allProfiles={allProfiles} hasTeam={downline.length>0} />}
             {view==="eventi"  && <EventiView auth={auth} allProfiles={allProfiles} downline={downline} positions={positions} showToast={showToast}
               sbListEventi={sbListEventi}
               sbListEventoPersone={sbListEventoPersone} sbInsertEventoPersona={sbInsertEventoPersona}

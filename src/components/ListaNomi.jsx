@@ -33,6 +33,10 @@ async function sbFetch(path, opts = {}) {
 }
 
 const sbListaNomi = (tok, uid) => sbFetch("/rest/v1/lista_nomi?select=*&user_id=eq."+uid+"&order=created_at.desc", { _token:tok });
+// Liste della downline: si chiede "tutto tranne il mio" e il FILTRO VERO lo fa la policy RLS
+// (funzione downline_di su Supabase): restituisce solo le righe di chi sta sotto di te, per
+// sponsor o per albero. Nessun elenco di id costruito qui: niente da sbagliare lato frontend.
+const sbListaNomiTeam = (tok, uid) => sbFetch("/rest/v1/lista_nomi?select=*&user_id=neq."+uid+"&order=created_at.desc", { _token:tok });
 const sbInsertNome = (tok, row) => sbFetch("/rest/v1/lista_nomi", { method:"POST", _token:tok, body:JSON.stringify(row) });
 const sbUpdateNome = (tok, id, row) => sbFetch("/rest/v1/lista_nomi?id=eq."+id, { method:"PATCH", _token:tok, body:JSON.stringify(row) });
 const sbDeleteNome = (tok, id) => sbFetch("/rest/v1/lista_nomi?id=eq."+id, { method:"DELETE", _token:tok });
@@ -206,7 +210,7 @@ function PersonaModal({ persona, onSave, onClose, onDelete, onInvita, isEdit }) 
 
       <div style={{display:"flex",gap:9,justifyContent:"flex-end",flexWrap:"wrap",marginTop:8}}>
         {onDelete && <button onClick={onDelete} style={{padding:"9px 14px",background:"#ef444415",color:"#f87171",border:"1px solid #ef444438",borderRadius:9,cursor:"pointer",fontWeight:700,fontSize:13}}>Elimina</button>}
-        {isEdit && !form.invitato && <button onClick={()=>onInvita(form)} style={{padding:"9px 16px",background:"#10b98120",color:"#10b981",border:"1px solid #10b98140",borderRadius:9,cursor:"pointer",fontWeight:800,fontSize:13}}>Invito fatto</button>}
+        {isEdit && !form.invitato && onInvita && <button onClick={()=>onInvita(form)} style={{padding:"9px 16px",background:"#10b98120",color:"#10b981",border:"1px solid #10b98140",borderRadius:9,cursor:"pointer",fontWeight:800,fontSize:13}}>Invito fatto</button>}
         {isEdit && form.invitato && <span style={{padding:"9px 14px",fontSize:12,color:"#10b981",fontWeight:700}}>Gia invitato</span>}
         <button onClick={onClose} style={{padding:"9px 14px",background:"var(--bg4)",color:"#7da8d8",border:"1px solid var(--border2)",borderRadius:9,cursor:"pointer",fontWeight:600,fontSize:13}}>Annulla</button>
         <button onClick={()=>onSave(form)} style={{padding:"9px 20px",background:"linear-gradient(135deg,var(--a1),var(--a2))",color:"#fff",border:"none",borderRadius:9,cursor:"pointer",fontWeight:800,fontSize:13}}>
@@ -217,7 +221,8 @@ function PersonaModal({ persona, onSave, onClose, onDelete, onInvita, isEdit }) 
   );
 }
 
-export function ListaNomiView({ auth, onInvitaProspect, cronologia }) {
+export function ListaNomiView({ auth, onInvitaProspect, cronologia, allProfiles, hasTeam }) {
+  const [modo, setModo] = useState("personale"); // "personale" | "team"
   const [lista, setLista] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(null);
@@ -231,10 +236,22 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia }) {
 
   useEffect(() => {
     if (!auth) return;
-    sbListaNomi(auth.token, auth.userId).then(rows => {
+    setLoading(true);
+    const carica = modo === "team" ? sbListaNomiTeam : sbListaNomi;
+    carica(auth.token, auth.userId).then(rows => {
       setLista(rows||[]);
     }).catch(e=>showToast("Errore: "+e.message,"#ef4444")).finally(()=>setLoading(false));
-  }, [auth?.userId, auth?.profile]); // non [auth]: il rinnovo orario del token crea un nuovo oggetto auth e ricaricherebbe tutto
+  }, [auth?.userId, auth?.profile, modo]); // non [auth]: il rinnovo orario del token crea un nuovo oggetto auth e ricaricherebbe tutto
+
+  // Nome del proprietario di un nome in lista (solo in modalita' Team)
+  function proprietarioDi(p) {
+    const o = (allProfiles||[]).find(x => x.id === p.user_id);
+    return o ? ((o.nome||o.email||"") + " " + (o.cognome||"")).trim() : "";
+  }
+  // Un nome della downline si puo' VEDERE e MODIFICARE (lo consente la policy RLS), ma non
+  // "invitare": invitaProspect crea il prospect a nome di chi clicca, quindi finirebbe
+  // nei prospect dell'upline invece che in quelli del proprietario.
+  const eMio = p => !p || !p.user_id || p.user_id === auth.userId;
 
   // ─── Scritture con cronologia ───────────────────────────────────────────────
   const selRef = useRef(sel); selRef.current = sel;
@@ -358,17 +375,29 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia }) {
       <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"1.4rem"}}>
         <div>
           <h1 style={{fontWeight:900,fontSize:26,color:"var(--text)",letterSpacing:-0.8}}>Lista Nomi</h1>
-          <p style={{color:"var(--muted)",fontSize:12,marginTop:3}}>La tua lista personale — privata, visibile solo a te</p>
+          <p style={{color:"var(--muted)",fontSize:12,marginTop:3}}>{modo==="team"?"Le liste nomi della tua downline":"La tua lista personale — la vedono anche le tue upline"}</p>
         </div>
-        <div style={{display:"flex",alignItems:"center",gap:10}}>
+        <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+          {hasTeam && (
+            <div style={{display:"flex",background:"var(--bg3)",borderRadius:10,padding:4,border:"1px solid var(--border)"}}>
+              {[{id:"personale",label:"Personale"},{id:"team",label:"Team"}].map(m=>(
+                <button key={m.id} onClick={()=>setModo(m.id)}
+                  style={{padding:"6px 14px",borderRadius:8,border:"none",cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit",background:modo===m.id?"var(--bg4)":"transparent",color:modo===m.id?"var(--a2)":"var(--muted)",boxShadow:modo===m.id?"inset 0 0 0 1px var(--sidebar-border)":"none"}}>
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          )}
           <FrecceCronologia cronologia={cronologia} />
           <a href="https://qrco.de/bgsu0X" target="_blank" rel="noreferrer"
             style={{padding:"9px 18px",fontSize:13,fontWeight:800,background:"var(--bg4)",color:"var(--text)",border:"1px solid var(--border2)",borderRadius:10,cursor:"pointer",textDecoration:"none",display:"flex",alignItems:"center",gap:6}}>
             Memory Jogger
           </a>
+          {modo==="personale" && (
           <button onClick={()=>{setSel(null);setModal("add");}} style={{padding:"9px 18px",fontSize:13,fontWeight:800,background:"linear-gradient(135deg,var(--a1),var(--a2))",color:"#fff",border:"none",borderRadius:10,cursor:"pointer"}}>
             + Aggiungi
           </button>
+          )}
         </div>
       </div>
 
@@ -389,10 +418,10 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia }) {
         ? <div style={{textAlign:"center",padding:"4rem",color:"var(--muted)"}}>Caricamento...</div>
         : lista.length===0
           ? <div style={{textAlign:"center",padding:"4rem",color:"var(--border2)"}}>
-              <div style={{fontSize:13,marginBottom:12,color:"var(--muted)"}}>La tua lista nomi e vuota</div>
-              <button onClick={()=>{setSel(null);setModal("add");}} style={{padding:"9px 20px",fontSize:13,fontWeight:800,background:"linear-gradient(135deg,var(--a1),var(--a2))",color:"#fff",border:"none",borderRadius:10,cursor:"pointer"}}>
+              <div style={{fontSize:13,marginBottom:12,color:"var(--muted)"}}>{modo==="team"?"Nessun nome nelle liste della tua downline":"La tua lista nomi e vuota"}</div>
+              {modo==="personale" && <button onClick={()=>{setSel(null);setModal("add");}} style={{padding:"9px 20px",fontSize:13,fontWeight:800,background:"linear-gradient(135deg,var(--a1),var(--a2))",color:"#fff",border:"none",borderRadius:10,cursor:"pointer"}}>
                 Aggiungi il primo
-              </button>
+              </button>}
             </div>
           : <>
               {/* Da invitare */}
@@ -411,7 +440,7 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia }) {
                       const jung = (() => { const j=p.profilazione?.jung; if(!j)return[]; if(Array.isArray(j))return JUNG.filter(x=>j.includes(x.key)); return JUNG.filter(x=>x.key===j); })();
                       return (
                         <tr key={p.id} onClick={()=>{setSel(p);setModal("edit");}} style={{borderBottom:"1px solid var(--riga)",cursor:"pointer"}} className="hrow">
-                          <td style={{padding:"11px 16px"}}><div style={{display:"flex",alignItems:"center",gap:9}}><Av n={p.nome} c={p.cognome}/><span style={{color:"var(--text)",fontWeight:700,fontSize:13}}>{p.nome} {p.cognome}</span></div></td>
+                          <td style={{padding:"11px 16px"}}><div style={{display:"flex",alignItems:"center",gap:9}}><Av n={p.nome} c={p.cognome}/><div><div style={{color:"var(--text)",fontWeight:700,fontSize:13}}>{p.nome} {p.cognome}</div>{modo==="team"&&<div style={{fontSize:10,color:"#8b5cf6",fontWeight:700,marginTop:1}}>di {proprietarioDi(p)||"\u2014"}</div>}</div></div></td>
                           <td style={{padding:"11px 16px",color:"var(--muted)",fontSize:12}}>{p.citta||"\u2014"}</td>
                           <td style={{padding:"11px 16px",fontSize:12}}>{p.telefono?<a href={"tel:"+p.telefono} onClick={e=>e.stopPropagation()} style={{color:"var(--a2)",textDecoration:"none"}}>{p.telefono}</a>:"\u2014"}</td>
                           <td style={{padding:"11px 16px",fontSize:12}}>{p.instagram?<a href={"https://instagram.com/"+p.instagram.replace("@","")} target="_blank" rel="noreferrer" onClick={e=>e.stopPropagation()} style={{color:"#c084fc",textDecoration:"none"}}>{p.instagram.startsWith("@")?p.instagram:"@"+p.instagram}</a>:"\u2014"}</td>
@@ -440,7 +469,7 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia }) {
                     </tr></thead>
                     <tbody>{invitati.map(p=>(
                       <tr key={p.id} onClick={()=>{setSel(p);setModal("edit");}} style={{borderBottom:"1px solid var(--riga)",cursor:"pointer",opacity:0.6}} className="hrow">
-                        <td style={{padding:"11px 16px"}}><div style={{display:"flex",alignItems:"center",gap:9}}><Av n={p.nome} c={p.cognome}/><span style={{color:"var(--text)",fontWeight:700,fontSize:13}}>{p.nome} {p.cognome}</span></div></td>
+                        <td style={{padding:"11px 16px"}}><div style={{display:"flex",alignItems:"center",gap:9}}><Av n={p.nome} c={p.cognome}/><div><div style={{color:"var(--text)",fontWeight:700,fontSize:13}}>{p.nome} {p.cognome}</div>{modo==="team"&&<div style={{fontSize:10,color:"#8b5cf6",fontWeight:700,marginTop:1}}>di {proprietarioDi(p)||"\u2014"}</div>}</div></div></td>
                         <td style={{padding:"11px 16px",color:"var(--muted)",fontSize:12}}>{p.citta||"\u2014"}</td>
                         <td style={{padding:"11px 16px",fontSize:12}}>{p.instagram?<a href={"https://instagram.com/"+p.instagram.replace("@","")} target="_blank" rel="noreferrer" onClick={e=>e.stopPropagation()} style={{color:"#c084fc",textDecoration:"none"}}>{p.instagram.startsWith("@")?p.instagram:"@"+p.instagram}</a>:"\u2014"}</td>
                         <td style={{padding:"11px 16px",color:"var(--muted)",fontSize:12}}>{p.note||"\u2014"}</td>
@@ -462,7 +491,7 @@ export function ListaNomiView({ auth, onInvitaProspect, cronologia }) {
               onSave={savPersona}
               onClose={()=>{setModal(null);setSel(null);}}
               onDelete={modal==="edit"?deletPersona:null}
-              onInvita={invitaPersona}
+              onInvita={eMio(sel) ? invitaPersona : null}
             />
           </div>
         </div>

@@ -572,8 +572,17 @@ export function TeamView({auth,downline,dlProspects,onAssignTeam,onAddManual,pos
   const sinistra=downline.filter(m=>getTeamForMe(m)==="sinistra");
   const destra=downline.filter(m=>getTeamForMe(m)==="destra");
   const noTeam=downline.filter(m=>!getTeamForMe(m));
-  // Membri in attesa di posizionamento (hanno squadra ma positioned_under è null)
-  const inAttesa=downline.filter(m=>!m.positioned_under&&getTeamForMe(m));
+  // Membri in attesa di posizionamento. Tre casi:
+  // 1) squadra assegnata ma positioned_under null (spillover classico, slot occupato)
+  // 2) mio diretto (upline_id = me) senza posizione e senza squadra (es. profilo orfano ricollegato via SQL)
+  // 3) "appeso senza gamba": ha positioned_under ma nessuna riga team_positions verso quel nodo.
+  //    E' lo stato di OGNI nuovo iscritto: la registrazione imposta positioned_under = sponsor ma non
+  //    scrive la gamba, e buildTreeData scarta chi non e' ne' sinistra ne' destra -> invisibile
+  //    nell'albero (ma presente in Membri). Era la causa dei "nuovi che non si vedono".
+  //    Lo puo' piazzare lo sponsor, il nodo a cui e' appeso, o un leader della sua upline.
+  function senzaGamba(m){ return !!m.positioned_under && !positions.some(p=>p.member_id===m.id&&p.upline_id===m.positioned_under); }
+  const puoPiazzare=m=>m.upline_id===auth.userId||m.positioned_under===auth.userId||!!auth?.profile?.is_leader;
+  const inAttesa=downline.filter(m=>(!m.positioned_under&&(getTeamForMe(m)||m.upline_id===auth.userId))||(senzaGamba(m)&&puoPiazzare(m)));
   // Membri posizionati nell'albero
   const posizionati=downline.filter(m=>m.positioned_under);
   const filteredMembers=teamFilter==="all"?downline:teamFilter==="sinistra"?sinistra:teamFilter==="destra"?destra:noTeam;
@@ -743,12 +752,12 @@ export function TeamView({auth,downline,dlProspects,onAssignTeam,onAddManual,pos
               <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
                 {inAttesa.map(m=>{
                   const team=getTeamForMe(m);
-                  const color=team==="sinistra"?"var(--a1)":"#10b981";
+                  const color=team==="sinistra"?"var(--a1)":team==="destra"?"#10b981":"#f59e0b";
                   const isSelected=selectedForPlacement?.id===m.id;
                   return(
                     <button key={m.id} onClick={()=>setSelectedForPlacement(isSelected?null:m)}
                       style={{padding:"8px 14px",background:isSelected?color+"30":"var(--bg3)",border:"2px solid "+(isSelected?color:"var(--border2)"),borderRadius:9,cursor:"pointer",color:isSelected?color:"var(--text)",fontWeight:700,fontSize:12,transition:"all .2s"}}>
-                      {m.nome||m.email} {m.cognome||""} <span style={{fontSize:10,color:color,marginLeft:4}}>{team}</span>
+                      {m.nome||m.email} {m.cognome||""} <span style={{fontSize:10,color:color,marginLeft:4}}>{team||"nuovo"}</span>
                     </button>
                   );
                 })}
