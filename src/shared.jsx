@@ -154,6 +154,32 @@ export function dataByCiclo(arr,c) {
   if (!r) return [];
   return arr.filter(p=>p.conosciutoAt && p.conosciutoAt>=r[1] && p.conosciutoAt<r[2]);
 }
+// ── Passaggio al ciclo successivo ────────────────────────────────
+// Una persona conosciuta nell'84 e sentita anche nell'85 NON cambia data di conoscenza:
+// resta conosciuta nell'84 (i "conosciuti" del ciclo non si toccano) e in piu' ha 85 in
+// prospects.cicli_riportati. E' lo stesso record mostrato in due cicli, mai una copia.
+// Le spunte contano nel ciclo in cui sono state messe (data nello storico): e' la stessa
+// regola che usano gia' le Statistiche con reachedInCiclo, quindi nessun doppio conteggio.
+export function cicloOrigine(p) { return cicloOfDate(p.conosciutoAt); }
+export function cicliRiportati(p) { return (p.cicliRiportati||[]).map(Number).filter(Boolean); }
+export function eRiportato(p) { return cicliRiportati(p).length > 0; }
+// La persona compare nella lista del ciclo c (conosciuta li' oppure riportata li')
+export function visibileInCiclo(p, c) { c = Number(c); return cicloOrigine(p) === c || cicliRiportati(p).includes(c); }
+// Persone riportate in c ma conosciute in un ciclo precedente
+export function riportatiInCiclo(arr, c) { c = Number(c); return arr.filter(p => cicloOrigine(p) !== c && cicliRiportati(p).includes(c)); }
+// Ciclo in cui e' stata messa la spunta di una fase (null se la fase non c'e')
+export function cicloSpunta(p, f) {
+  const e = (p.storico||[]).find(s => s.fase === f);
+  return e ? cicloOfDate(e.data || p.conosciutoAt) : null;
+}
+// La spunta di f va contata nella vista del ciclo c? Per chi non e' mai stato riportato
+// resta tutto com'era (conta sempre): cambiarlo sposterebbe i numeri dei cicli passati.
+export function spuntaContaInCiclo(p, f, c) {
+  if (!c || !eRiportato(p)) return true;
+  const cs = cicloSpunta(p, f);
+  return cs == null || cs === Number(c);
+}
+
 export function buildStorico(prospect, fase, dateForFase) {
   const storico = [...(prospect.storico||[])];
   const idx = FASI_FUNNEL.indexOf(fase);

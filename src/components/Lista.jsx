@@ -8,6 +8,7 @@ import {
   Av, CICLO_NUMS, FASE_CLR, FASE_LABEL, FASI_FUNNEL, FASI_SPECIALI,
   FONTI, INTERESSE, coloreRigaBase,
   FrecceCronologia,
+  CICLI, cicloOrigine, cicliRiportati, cicloSpunta, spuntaContaInCiclo,
 } from "../shared";
 
 function chatColor(pct) {
@@ -137,8 +138,12 @@ const hasFase = (p, f) => (p.storico||[]).some(s => s.fase === f);
 // percepibile e il fatto e' l'unica cosa colorata.
 // Il fondo tinto della cella spuntata non e' decorazione: celle contigue si
 // saldano e la riga si legge come una barra di avanzamento senza contare nulla.
-function CellaFase({ p, fase, attiva, editabile, onToggle, cellStyle }) {
+// altroCiclo: la spunta c'e' ma e' stata messa in un altro ciclo (persona riportata).
+// Resta visibile ma attenuata, con il numero del ciclo al posto della V, e non entra
+// nei contatori: si vede tutto il percorso senza contare due volte la stessa cosa.
+function CellaFase({ p, fase, attiva, altroCiclo, editabile, onToggle, cellStyle }) {
   const clr = FASE_CLR[fase];
+  const attenuata = attiva && !!altroCiclo;
   return (
     <td style={{ ...cellStyle, padding: 0, textAlign: "center" }}>
       <button
@@ -147,18 +152,21 @@ function CellaFase({ p, fase, attiva, editabile, onToggle, cellStyle }) {
         disabled={!editabile}
         aria-pressed={attiva}
         aria-label={FASE_LABEL[fase] + " " + (p.nome || "")}
-        title={editabile ? FASE_LABEL[fase] : "Prospect di un altro membro: apri il dettaglio"}
+        title={attenuata ? FASE_LABEL[fase] + " fatta nel ciclo " + altroCiclo + " \u00b7 non conta in questo ciclo" : editabile ? FASE_LABEL[fase] : "Prospect di un altro membro: apri il dettaglio"}
         style={{
           width: 18, height: 18, padding: 0, margin: "10px auto", display: "block",
           borderRadius: 5, cursor: editabile ? "pointer" : "default",
-          background: attiva ? clr : "transparent",
-          border: "1px solid " + (attiva ? clr : "var(--border2)"),
+          background: attenuata ? clr + "38" : attiva ? clr : "transparent",
+          border: "1px solid " + (attenuata ? clr + "70" : attiva ? clr : "var(--border2)"),
           opacity: editabile ? 1 : .4,
           transition: "background .12s ease, border-color .12s ease",
           position: "relative",
         }}
       >
-        {attiva && (
+        {attenuata && (
+          <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 8.5, fontWeight: 700, color: "var(--muted)", fontVariantNumeric: "tabular-nums", letterSpacing: -0.3 }}>{altroCiclo}</span>
+        )}
+        {attiva && !attenuata && (
           <svg viewBox="0 0 16 16" width="11" height="11" style={{ position: "absolute", top: 2, left: 2 }} aria-hidden="true">
             <path d="M3 8.5l3.2 3.2L13 5" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
@@ -168,7 +176,39 @@ function CellaFase({ p, fase, attiva, editabile, onToggle, cellStyle }) {
   );
 }
 
-function RigaGriglia({ p, listaMode, editabile, onOpen, onToggleFase, onSaveNote }) {
+// Tasto "passa al prossimo ciclo". Il ciclo di destinazione e' quello dopo il ciclo che
+// stai guardando; con "Tutti i cicli" e' quello dopo l'ultimo in cui la persona compare.
+// Se e' gia' stata passata li', il tasto diventa "In 85" e un click annulla.
+function CellaCiclo({ p, vista, editabile, onPassa, cellStyle }) {
+  const riportati = cicliRiportati(p);
+  const ultimo = Math.max(cicloOrigine(p) || 0, ...riportati);
+  const target = vista ? vista + 1 : ultimo + 1;
+  const esiste = CICLI.some(r => r[0] === target);
+  const gia = riportati.includes(target);
+  return (
+    <td style={{ ...cellStyle, padding: "4px 4px 4px 10px", textAlign: "center" }}>
+      {editabile && esiste && onPassa && (
+        <button type="button" onClick={() => onPassa(p, target, !gia)}
+          title={gia
+            ? "Togli dal ciclo " + target
+            : "Passa al ciclo " + target + ": resta conosciuto nel ciclo " + (cicloOrigine(p) || "\u2014") + ", le spunte vecchie non contano due volte"}
+          style={{
+            padding: "4px 9px", borderRadius: 7, fontSize: 11, fontWeight: 700, fontFamily: "inherit",
+            whiteSpace: "nowrap", cursor: "pointer", fontVariantNumeric: "tabular-nums",
+            background: gia ? "transparent" : "var(--bg3)",
+            color: gia ? "var(--muted)" : "var(--a2)",
+            border: "1px " + (gia ? "dashed" : "solid") + " var(--border2)",
+          }}>
+          {gia ? "In " + target : "\u2192 " + target}
+        </button>
+      )}
+    </td>
+  );
+}
+
+function RigaGriglia({ p, listaMode, vista, editabile, onOpen, onToggleFase, onSaveNote, onPassaCiclo }) {
+  const origine = cicloOrigine(p);
+  const daAltroCiclo = !!vista && origine !== vista;
   const [nota, setNota] = useState(p.note || "");
   const [notaAttiva, setNotaAttiva] = useState(false);
   useEffect(() => { setNota(p.note || ""); }, [p.id, p.note]);
@@ -197,7 +237,13 @@ function RigaGriglia({ p, listaMode, editabile, onOpen, onToggleFase, onSaveNote
           <Av n={p.nome} c={p.cognome} color={base || "var(--border2)"} size={32} soft />
           <div style={{ overflow: "hidden", lineHeight: 1.25 }}>
             <div style={{ color: "var(--text)", fontWeight: 600, fontSize: 13, whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>{p.nome} {p.cognome}</div>
-            {speciale && <div style={{ fontSize: 10, color: base || "var(--muted)", fontWeight: 600, marginTop: 1 }}>{FASE_LABEL[p.fase]}</div>}
+            {(speciale || daAltroCiclo) && (
+              <div style={{ fontSize: 10, fontWeight: 600, marginTop: 1, whiteSpace: "nowrap" }}>
+                {speciale && <span style={{ color: base || "var(--muted)" }}>{FASE_LABEL[p.fase]}</span>}
+                {speciale && daAltroCiclo && <span style={{ color: "var(--muted)" }}> {"\u00b7"} </span>}
+                {daAltroCiclo && <span style={{ color: "var(--muted)" }}>da C{origine || "?"}</span>}
+              </div>
+            )}
           </div>
         </div>
       </td>
@@ -206,9 +252,12 @@ function RigaGriglia({ p, listaMode, editabile, onOpen, onToggleFase, onSaveNote
           <span style={{ fontSize: 11, color: "var(--muted)", whiteSpace: "nowrap" }}>{p._ownerName || "\u2014"}</span>
         </td>
       )}
-      {FASI_FUNNEL.map(f => (
-        <CellaFase key={f} p={p} fase={f} attiva={hasFase(p, f)} editabile={editabile} onToggle={onToggleFase} cellStyle={cellStyle} />
-      ))}
+      {FASI_FUNNEL.map(f => {
+        const attiva = hasFase(p, f);
+        const altro = attiva && vista && !spuntaContaInCiclo(p, f, vista) ? cicloSpunta(p, f) : null;
+        return <CellaFase key={f} p={p} fase={f} attiva={attiva} altroCiclo={altro} editabile={editabile} onToggle={onToggleFase} cellStyle={cellStyle} />;
+      })}
+      <CellaCiclo p={p} vista={vista} editabile={editabile} onPassa={onPassaCiclo} cellStyle={cellStyle} />
       <td style={{ ...cellStyle, padding: "4px 8px 4px 16px", minWidth: 240 }}>
         <input
           value={nota} disabled={!editabile}
@@ -230,11 +279,14 @@ function RigaGriglia({ p, listaMode, editabile, onOpen, onToggleFase, onSaveNote
   );
 }
 
-export function Lista({ prospects, total, search, setSearch, fFase, setFFase, fFonte, setFFonte, fCiclo, setFCiclo, fCitta, setFCitta, fInteresse, setFInteresse, fPercorso, setFPercorso, fMembro, setFMembro, fSquadra, setFSquadra, sortBy, setSortBy, downline, auth, onOpen, onAdd, onToggleFase, onSaveNote, cronologia, listaMode, setListaMode, hasTeam }) {
+export function Lista({ prospects, total, search, setSearch, fFase, setFFase, fFonte, setFFonte, fCiclo, setFCiclo, fCitta, setFCitta, fInteresse, setFInteresse, fPercorso, setFPercorso, fMembro, setFMembro, fSquadra, setFSquadra, sortBy, setSortBy, downline, auth, onOpen, onAdd, onToggleFase, onSaveNote, onPassaCiclo, cronologia, listaMode, setListaMode, hasTeam }) {
   // contatori di colonna: contano solo le righe visibili (cioe' filtrate), cosi'
   // il numero risponde sempre alla domanda "quante ne ho fatte in questo filtro"
+  // Con un ciclo selezionato, le spunte fatte in un altro ciclo da chi e' stato riportato
+  // non contano: si vedono attenuate ma il numero resta quello vero del ciclo.
+  const vista = fCiclo ? Number(fCiclo) : null;
   const conteggi = {};
-  FASI_FUNNEL.forEach(f => { conteggi[f] = prospects.filter(p => hasFase(p,f)).length; });
+  FASI_FUNNEL.forEach(f => { conteggi[f] = prospects.filter(p => hasFase(p,f) && spuntaContaInCiclo(p,f,vista)).length; });
   return (
     <div style={{padding:"2rem 2.2rem",maxWidth:1280,margin:"0 auto"}}>
       <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"1.4rem",flexWrap:"wrap",gap:12}}>
@@ -325,14 +377,15 @@ export function Lista({ prospects, total, search, setSearch, fFase, setFFase, fF
                     <div style={{marginTop:2,textAlign:"center",fontSize:14,fontWeight:800,fontVariantNumeric:"tabular-nums",color:conteggi[f]>0?FASE_CLR[f]:"var(--border2)"}}>{conteggi[f]}</div>
                   </th>
                 ))}
+                <th style={{color:"var(--muted)",fontWeight:600,fontSize:10,padding:"4px 4px 10px 10px",verticalAlign:"bottom",whiteSpace:"nowrap"}}>Ciclo</th>
                 <th style={{textAlign:"left",color:"var(--muted)",fontWeight:600,fontSize:11,padding:"11px 8px 11px 16px",minWidth:240}}>Note</th>
                 <th style={{padding:"11px 14px 11px 0"}}></th>
               </tr>
             </thead>
             <tbody>{prospects.map(p=>(
-              <RigaGriglia key={p.id} p={p} listaMode={listaMode}
+              <RigaGriglia key={p.id} p={p} listaMode={listaMode} vista={vista}
                 editabile={!p._userId || p._userId===auth?.userId || !!auth?.profile?.is_leader}
-                onOpen={onOpen} onToggleFase={onToggleFase} onSaveNote={onSaveNote} />
+                onOpen={onOpen} onToggleFase={onToggleFase} onSaveNote={onSaveNote} onPassaCiclo={onPassaCiclo} />
             ))}</tbody>
           </table>
         </div>

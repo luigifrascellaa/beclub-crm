@@ -20,6 +20,7 @@ import {
   applyTema, segnaAspetto, tono, contaNeiTotali,
   azioneModifica, azioneCreazione, azioneCancellazione, azioneComposta,
   campiCambiati, scegliCampi,
+  cicliRiportati, visibileInCiclo, riportatiInCiclo,
 } from "./shared";
 
 const SB_URL = "https://kuxrpbsvnkxhsicbyupp.supabase.co";
@@ -203,6 +204,7 @@ function toApp(r) {
     checklist:r.checklist||{kyc:false,pandadoc:false,click:false},
     interesse:r.interesse||"", dataNascita:r.data_nascita||"",
     convertedProfileId:r.converted_profile_id||null,
+    cicliRiportati:r.cicli_riportati||[],
   };
 }
 function toDB(p, uid) {
@@ -215,6 +217,9 @@ function toDB(p, uid) {
     checklist:p.checklist||{kyc:false,pandadoc:false,click:false},
     interesse:p.interesse||null, data_nascita:p.dataNascita||null,
     converted_profile_id:p.convertedProfileId||null,
+    // Scritto solo se c'e' qualcosa: cosi' gli inserimenti non dipendono dalla colonna
+    // (un prospect nuovo non e' mai riportato). Svuotarlo scrive null = nessun riporto.
+    ...(p.cicliRiportati && p.cicliRiportati.length ? { cicli_riportati:p.cicliRiportati } : {}),
   };
 }
 
@@ -1353,6 +1358,23 @@ export default function App() {
     } catch(e) { showToast("Errore: "+e.message,"#ef4444"); }
   }
 
+  // "Passa al prossimo ciclo": aggiunge (o toglie) un ciclo in cicli_riportati.
+  // conosciuto_at NON si tocca, quindi i conosciuti del ciclo d'origine restano giusti.
+  // Togliere un ciclo toglie anche quelli successivi: lasciarli creerebbe un buco
+  // (presente nell'84 e nell'86 ma non nell'85) che nessuno ha deciso.
+  async function passaCiclo(p, target, aggiungi) {
+    if (!puoModificareGriglia(p)) return;
+    const att = cicliRiportati(p);
+    const nuovi = aggiungi
+      ? [...new Set([...att, target])].sort((a,b)=>a-b)
+      : att.filter(c => c < target);
+    const upd = {...p, cicliRiportati:nuovi};
+    try {
+      const ok = await scriviProspect(p, upd, (aggiungi ? "Passato al ciclo " : "Tolto dal ciclo ") + target + " \u00b7 " + nomeProspect(p));
+      if (ok) showToast(nomeProspect(p) + (aggiungi ? " passato al ciclo " : " tolto dal ciclo ") + target);
+    } catch(e) { showToast("Errore: "+e.message,"#ef4444"); }
+  }
+
   async function salvaNoteGrid(p, note) {
     if (!puoModificareGriglia(p)) return;
     if ((p.note||"") === (note||"")) return; // niente scrittura se non e' cambiato nulla
@@ -1654,8 +1676,12 @@ export default function App() {
   const dashData = (dashMode === "team" ? [...data, ...dlProspectsAttivi] : data).filter(isProspectAttivo);
 
   const cd    = dataByCiclo(dashData, dashCiclo);
+  // Riportati nel ciclo (conosciuti prima, passati qui col tasto della lista): contano
+  // SOLO in "In percorso". Conosciuti, iscritti e conversione restano sul ciclo di conoscenza.
+  const cdRip = riportatiInCiclo(dashData, dashCiclo);
+  const FASI_IN_PERCORSO = ["CONOSCITIVA","FUP1","FUP2","PACK","CLOSING"];
   const cdSub = cd.filter(p=>p.fase==="SUB");
-  const cdAct = cd.filter(p=>["CONOSCITIVA","FUP1","FUP2","PACK","CLOSING"].includes(p.fase));
+  const cdAct = [...cd, ...cdRip].filter(p=>FASI_IN_PERCORSO.includes(p.fase));
   const cdFU  = dashData.filter(p=>p.fase==="DA_RISENTIRE"||p.fase==="DA_RIFISSARE");
   const cdNI  = cd.filter(p=>p.fase==="NON_INT"||p.fase==="NON_PIACE");
   const cdConv= cd.length?Math.round(cdSub.length/cd.length*100):0;
@@ -1683,7 +1709,8 @@ export default function App() {
     const ids = new Set(membri.map(m=>m.id));
     const arr = cd.filter(p => p._userId && ids.has(p._userId)); // solo prospect del team, già nel ciclo/attivi/non-rimborso
     const sub = arr.filter(p=>p.fase==="SUB");
-    const act = arr.filter(p=>["CONOSCITIVA","FUP1","FUP2","PACK","CLOSING"].includes(p.fase));
+    const rip = cdRip.filter(p => p._userId && ids.has(p._userId));
+    const act = [...arr, ...rip].filter(p=>FASI_IN_PERCORSO.includes(p.fase));
     return {
       membri: membri.length, total: arr.length, act: act.length, sub: sub.length,
       conv: arr.length?Math.round(sub.length/arr.length*100):0,
@@ -1716,7 +1743,7 @@ export default function App() {
     const q=search.toLowerCase();
     return (!q||(p.nome+" "+p.cognome+" "+(p.citta||"")).toLowerCase().includes(q))
       &&(!fFase||p.fase===fFase)&&(!fFonte||p.fonte===fFonte)
-      &&(!fCiclo||cicloOfDate(p.conosciutoAt)===Number(fCiclo))
+      &&(!fCiclo||visibileInCiclo(p,fCiclo))
       &&(!fCitta||( p.citta||"").toLowerCase().includes(fCitta.toLowerCase()))
       &&(!fInteresse||p.interesse===fInteresse)
       &&(!fPercorso||(fPercorso==="in_percorso"?FASI_FUNNEL.includes(p.fase):FASI_SPECIALI.includes(p.fase)))
@@ -1784,8 +1811,8 @@ export default function App() {
           <ClienteView auth={auth} onUpdateProfile={updateProfile} allProfiles={allProfiles} positions={positions} />
         ) : (
           <>
-            {view==="dash"  && <Dash cd={cd} cdSub={cdSub} cdAct={cdAct} cdFU={cdFU} cdNI={cdNI} cdConv={cdConv} cdChiusi={cdChiusi} cdForzaChiusura={cdForzaChiusura} totSub={totSub} totConv={totConv} totAll={dashData.length} funnelCounts={funnelCounts} funnelMax={funnelMax} urgenti={urgenti} dashCiclo={dashCiclo} setDashCiclo={setDashCiclo} onOpen={openDetail} dashMode={dashMode} setDashMode={setDashMode} hasTeam={dlProspects.length>0} ticketVenduti={ticketVendutiCount} mentoreInsights={mentoreInsights} squadre={squadre} />}
-            {view==="lista" && <Lista prospects={listaDataSorted} total={listaMode==="team"?teamProspects.length:data.length} search={search} setSearch={setSearch} fFase={fFase} setFFase={setFFase} fFonte={fFonte} setFFonte={setFFonte} fCiclo={fCiclo} setFCiclo={setFCiclo} fCitta={fCitta} setFCitta={setFCitta} fInteresse={fInteresse} setFInteresse={setFInteresse} fPercorso={fPercorso} setFPercorso={setFPercorso} fMembro={fMembro} setFMembro={setFMembro} fSquadra={fSquadra} setFSquadra={setFSquadra} sortBy={sortBy} setSortBy={setSortBy} downline={downline} auth={auth} onOpen={openDetail} onAdd={openAdd} onToggleFase={toggleFaseGrid} onSaveNote={salvaNoteGrid} cronologia={cronologia} listaMode={listaMode} setListaMode={m=>{setListaMode(m);if(m==="personale"){setFMembro("");setFSquadra("");}}} hasTeam={dlProspects.length>0} />}
+            {view==="dash"  && <Dash cd={cd} cdRipN={cdRip.length} cdSub={cdSub} cdAct={cdAct} cdFU={cdFU} cdNI={cdNI} cdConv={cdConv} cdChiusi={cdChiusi} cdForzaChiusura={cdForzaChiusura} totSub={totSub} totConv={totConv} totAll={dashData.length} funnelCounts={funnelCounts} funnelMax={funnelMax} urgenti={urgenti} dashCiclo={dashCiclo} setDashCiclo={setDashCiclo} onOpen={openDetail} dashMode={dashMode} setDashMode={setDashMode} hasTeam={dlProspects.length>0} ticketVenduti={ticketVendutiCount} mentoreInsights={mentoreInsights} squadre={squadre} />}
+            {view==="lista" && <Lista prospects={listaDataSorted} total={listaMode==="team"?teamProspects.length:data.length} search={search} setSearch={setSearch} fFase={fFase} setFFase={setFFase} fFonte={fFonte} setFFonte={setFFonte} fCiclo={fCiclo} setFCiclo={setFCiclo} fCitta={fCitta} setFCitta={setFCitta} fInteresse={fInteresse} setFInteresse={setFInteresse} fPercorso={fPercorso} setFPercorso={setFPercorso} fMembro={fMembro} setFMembro={setFMembro} fSquadra={fSquadra} setFSquadra={setFSquadra} sortBy={sortBy} setSortBy={setSortBy} downline={downline} auth={auth} onOpen={openDetail} onAdd={openAdd} onToggleFase={toggleFaseGrid} onSaveNote={salvaNoteGrid} onPassaCiclo={passaCiclo} cronologia={cronologia} listaMode={listaMode} setListaMode={m=>{setListaMode(m);if(m==="personale"){setFMembro("");setFSquadra("");}}} hasTeam={dlProspects.length>0} />}
             {view==="stats"   && <Statistiche data={data} dlProspects={dlProspectsAttivi} auth={auth} allProfiles={allProfiles} positions={positions} />}
             {view==="team"    && <TeamView auth={auth} downline={downline} dlProspects={dlProspects} onAssignTeam={assignTeam} onAddManual={addDownlineManually} positions={positions} onOpenProspect={openDetail} onPositionInTree={positionInTree} onToggleLeader={toggleLeader} onToggleMarketer={toggleMarketerUnlocked} onSetStatoMembro={setStatoMembro} onRimborsaMembro={rimborsaMembro} />}
             {view==="nomi"    && <ListaNomiView key={nomiRev} auth={auth} onInvitaProspect={invitaProspect} cronologia={cronologia} allProfiles={allProfiles} hasTeam={downline.length>0} />}

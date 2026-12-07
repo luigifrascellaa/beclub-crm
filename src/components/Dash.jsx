@@ -59,11 +59,11 @@ export function CicloCountdown({ ciclo }) {
   );
 }
 
-export function Dash({ cd, cdSub, cdAct, cdFU, cdNI, cdConv, cdChiusi, cdForzaChiusura, totSub, totConv, totAll, funnelCounts, funnelMax, urgenti, dashCiclo, setDashCiclo, onOpen, dashMode, setDashMode, hasTeam, ticketVenduti, mentoreInsights, squadre }) {
+export function Dash({ cd, cdRipN, cdSub, cdAct, cdFU, cdNI, cdConv, cdChiusi, cdForzaChiusura, totSub, totConv, totAll, funnelCounts, funnelMax, urgenti, dashCiclo, setDashCiclo, onOpen, dashMode, setDashMode, hasTeam, ticketVenduti, mentoreInsights, squadre }) {
   const cc = v => v>=20?"#10b981":v>=10?"var(--a2)":"#f59e0b";
   const bvCiclo = cdSub.reduce((acc,p)=>acc+bvOfPacchetto(p.pacchetto,p.bvCustom),0);
   const kpis = [
-    {label:"In percorso",value:cdAct.length,icon:"",color:"var(--a1)",sub:cd.length+" totali nel ciclo",detail:"FUP1 → Closing"},
+    {label:"In percorso",value:cdAct.length,icon:"",color:"var(--a1)",sub:cd.length+" totali nel ciclo"+(cdRipN?" \u00b7 "+cdRipN+" riportati":""),detail:"FUP1 → Closing"},
     {label:"Conv. ciclo",value:cdConv+"%",icon:"",color:cc(cdConv),sub:cdSub.length+" iscritti / "+cd.length,detail:cdConv>=20?"Ottimo ":cdConv>=10?"Nella media":"Da migliorare"},
     {label:"Forza chiusura",value:cdForzaChiusura+"%",icon:"",color:cc(cdForzaChiusura),sub:cdSub.length+" iscritti / "+cdChiusi.length+" a Closing",detail:cdChiusi.length===0?"Nessuno a Closing":cdForzaChiusura>=50?"Ottimo ":cdForzaChiusura>=30?"Nella media":"Da migliorare"},
     {label:"Iscritti ciclo",value:cdSub.length,icon:"",color:"#10b981",sub:"su "+cd.length+" conosciuti",detail:"questo ciclo"},
