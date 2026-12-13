@@ -1738,7 +1738,14 @@ export default function App() {
     const m = downline.find(x => x.id === p._userId);
     return m ? getTeamForMe(m) : null;
   }
-  const listaSource = listaMode === "team" ? teamProspects : data;
+  // Tre viste: personale = solo `data`, team = solo downline, totali = le due insieme.
+  // Gli oggetti NON vengono ricopiati: ogni riga resta quella del suo array d'origine,
+  // cosi' updateLocalProspect/scriviProspect continuano a scrivere nel posto giusto
+  // (data o dlProspects) e il proprietario resta quello vero (vedi nota toDB in CLAUDE.md).
+  // Niente doppioni: la downline non contiene mai l'utente loggato.
+  const listaSource = listaMode === "team" ? teamProspects
+    : listaMode === "totali" ? [...data, ...teamProspects]
+    : data;
   const listaData=listaSource.filter(p=>{
     const q=search.toLowerCase();
     return (!q||(p.nome+" "+p.cognome+" "+(p.citta||"")).toLowerCase().includes(q))
@@ -1812,7 +1819,7 @@ export default function App() {
         ) : (
           <>
             {view==="dash"  && <Dash cd={cd} cdRipN={cdRip.length} cdSub={cdSub} cdAct={cdAct} cdFU={cdFU} cdNI={cdNI} cdConv={cdConv} cdChiusi={cdChiusi} cdForzaChiusura={cdForzaChiusura} totSub={totSub} totConv={totConv} totAll={dashData.length} funnelCounts={funnelCounts} funnelMax={funnelMax} urgenti={urgenti} dashCiclo={dashCiclo} setDashCiclo={setDashCiclo} onOpen={openDetail} dashMode={dashMode} setDashMode={setDashMode} hasTeam={dlProspects.length>0} ticketVenduti={ticketVendutiCount} mentoreInsights={mentoreInsights} squadre={squadre} />}
-            {view==="lista" && <Lista prospects={listaDataSorted} total={listaMode==="team"?teamProspects.length:data.length} search={search} setSearch={setSearch} fFase={fFase} setFFase={setFFase} fFonte={fFonte} setFFonte={setFFonte} fCiclo={fCiclo} setFCiclo={setFCiclo} fCitta={fCitta} setFCitta={setFCitta} fInteresse={fInteresse} setFInteresse={setFInteresse} fPercorso={fPercorso} setFPercorso={setFPercorso} fMembro={fMembro} setFMembro={setFMembro} fSquadra={fSquadra} setFSquadra={setFSquadra} sortBy={sortBy} setSortBy={setSortBy} downline={downline} auth={auth} onOpen={openDetail} onAdd={openAdd} onToggleFase={toggleFaseGrid} onSaveNote={salvaNoteGrid} onPassaCiclo={passaCiclo} cronologia={cronologia} listaMode={listaMode} setListaMode={m=>{setListaMode(m);if(m==="personale"){setFMembro("");setFSquadra("");}}} hasTeam={dlProspects.length>0} />}
+            {view==="lista" && <Lista prospects={listaDataSorted} total={listaSource.length} search={search} setSearch={setSearch} fFase={fFase} setFFase={setFFase} fFonte={fFonte} setFFonte={setFFonte} fCiclo={fCiclo} setFCiclo={setFCiclo} fCitta={fCitta} setFCitta={setFCitta} fInteresse={fInteresse} setFInteresse={setFInteresse} fPercorso={fPercorso} setFPercorso={setFPercorso} fMembro={fMembro} setFMembro={setFMembro} fSquadra={fSquadra} setFSquadra={setFSquadra} sortBy={sortBy} setSortBy={setSortBy} downline={downline} auth={auth} onOpen={openDetail} onAdd={openAdd} onToggleFase={toggleFaseGrid} onSaveNote={salvaNoteGrid} onPassaCiclo={passaCiclo} cronologia={cronologia} listaMode={listaMode} setListaMode={m=>{setListaMode(m);if(m==="personale"){setFMembro("");setFSquadra("");}}} hasTeam={dlProspects.length>0} />}
             {view==="stats"   && <Statistiche data={data} dlProspects={dlProspectsAttivi} auth={auth} allProfiles={allProfiles} positions={positions} />}
             {view==="team"    && <TeamView auth={auth} downline={downline} dlProspects={dlProspects} onAssignTeam={assignTeam} onAddManual={addDownlineManually} positions={positions} onOpenProspect={openDetail} onPositionInTree={positionInTree} onToggleLeader={toggleLeader} onToggleMarketer={toggleMarketerUnlocked} onSetStatoMembro={setStatoMembro} onRimborsaMembro={rimborsaMembro} />}
             {view==="nomi"    && <ListaNomiView key={nomiRev} auth={auth} onInvitaProspect={invitaProspect} cronologia={cronologia} allProfiles={allProfiles} hasTeam={downline.length>0} />}

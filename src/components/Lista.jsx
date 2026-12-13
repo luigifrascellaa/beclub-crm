@@ -247,9 +247,11 @@ function RigaGriglia({ p, listaMode, vista, editabile, onOpen, onToggleFase, onS
           </div>
         </div>
       </td>
-      {listaMode === "team" && (
+      {listaMode !== "personale" && (
         <td style={{ ...cellStyle, padding: "6px 10px" }}>
-          <span style={{ fontSize: 11, color: "var(--muted)", whiteSpace: "nowrap" }}>{p._ownerName || "\u2014"}</span>
+          {/* In Totali convivono i tuoi e quelli del team: i tuoi non hanno _userId
+              (vivono in `data`), quindi senza questo ramo la colonna mostrerebbe un trattino. */}
+          <span style={{ fontSize: 11, color: "var(--muted)", whiteSpace: "nowrap" }}>{p._userId ? (p._ownerName || "\u2014") : "Tu"}</span>
         </td>
       )}
       {FASI_FUNNEL.map(f => {
@@ -298,10 +300,10 @@ export function Lista({ prospects, total, search, setSearch, fFase, setFFase, fF
           <FrecceCronologia cronologia={cronologia} />
           {hasTeam && (
             <div style={{display:"flex",background:"var(--bg3)",borderRadius:10,padding:4,border:"1px solid var(--border)"}}>
-              {["personale","team"].map(m=>(
+              {["personale","team","totali"].map(m=>(
                 <button key={m} onClick={()=>setListaMode(m)}
                   style={{padding:"6px 14px",borderRadius:8,border:"none",cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit",background:listaMode===m?"var(--bg4)":"transparent",color:listaMode===m?"var(--a2)":"var(--muted)",boxShadow:listaMode===m?"inset 0 0 0 1px var(--sidebar-border)":"none"}}>
-                  {m==="personale"?" Personale":" Team"}
+                  {m==="personale"?" Personale":m==="team"?" Team":" Totali"}
                 </button>
               ))}
             </div>
@@ -335,14 +337,14 @@ export function Lista({ prospects, total, search, setSearch, fFase, setFFase, fF
           <option value="in_percorso">In percorso</option>
           <option value="non_in_percorso">Non in percorso</option>
         </select>
-        {listaMode==="team" && (
+        {listaMode!=="personale" && (
           <select value={fSquadra} onChange={e=>setFSquadra(e.target.value)} style={{flex:1,minWidth:140}}>
             <option value="">Tutte le squadre</option>
             <option value="sinistra">Squadra sinistra</option>
             <option value="destra">Squadra destra</option>
           </select>
         )}
-        {listaMode==="team" && (
+        {listaMode!=="personale" && (
           <select value={fMembro} onChange={e=>setFMembro(e.target.value)} style={{flex:1,minWidth:150}}>
             <option value="">Tutti i membri</option>
             <option value={auth?.userId}>Solo i miei</option>
@@ -368,7 +370,7 @@ export function Lista({ prospects, total, search, setSearch, fFase, setFFase, fF
             <thead>
               <tr>
                 <th style={{textAlign:"left",color:"var(--muted)",fontWeight:600,fontSize:11,padding:"4px 14px 10px",whiteSpace:"nowrap",position:"sticky",left:0,background:"var(--bg2)",zIndex:2}}>Prospect</th>
-                {listaMode==="team" && <th style={{textAlign:"left",color:"var(--muted)",fontWeight:600,fontSize:11,padding:"11px 10px",whiteSpace:"nowrap"}}>Di</th>}
+                {listaMode!=="personale" && <th style={{textAlign:"left",color:"var(--muted)",fontWeight:600,fontSize:11,padding:"11px 10px",whiteSpace:"nowrap"}}>Di</th>}
                 {FASI_FUNNEL.map(f=>(
                   // una sola cosa colorata per colonna: il contatore. L'etichetta resta
                   // grigia, altrimenti testa e numero si fanno concorrenza.
