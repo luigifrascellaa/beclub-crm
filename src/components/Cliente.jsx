@@ -39,7 +39,8 @@ function getSquadraRelativeTo(rootId, memberId, allProfiles, positions, cache) {
 //
 // Dati in profiles.percorso (jsonb), separato da onboarding_progress che usa
 // OnboardingAlt con una struttura sua:
-//   { steps: { map:true, ... }, giorni: { "2026-12-17": { inv:2, fup:3 } }, agg: "<ISO>" }
+//   { steps: { map:true, ... }, giorni: { "2026-12-17": { inv:2 } }, agg: "<ISO>" }
+// I follow-up NON stanno qui: si contano dai FUP1 dei prospect (vedi caricaFup1).
 const FASI_PERCORSO = [
   {
     n: 1, titolo: "Fase 1", sotto: "Partenza",
@@ -104,37 +105,39 @@ function potaPercorso(p) {
 }
 
 // Tutto quello che la vista team mostra di una persona, calcolato in un punto solo.
-function riassuntoPercorso(raw) {
+// fupMappa: i FUP1 della persona per giorno (da caricaFup1). Il follow-up NON si legge
+// piu' da percorso.giorni: eventuali valori "fup" rimasti li' vengono ignorati.
+function riassuntoPercorso(raw, fupMappa) {
   const p = normalizzaPercorso(raw);
   const fatti = PERCORSO_CODICI.filter(c => p.steps[c]).length;
   const primaAperta = FASI_PERCORSO.find(f => f.steps.some(s => !p.steps[s.code]));
   const oggi = p.giorni[giornoRoma()] || {};
-  let settimana = 0;
-  for (let i = 0; i < 7; i++) {
-    const g = p.giorni[giornoRomaFa(i)];
-    if (g && (g.fup || 0) >= OBIETTIVO_FUP) settimana++;
-  }
-  const aggMs = p.agg ? new Date(p.agg).getTime() : null;
+  // "Ultima attivita'": la piu' recente tra una modifica al percorso e un FUP1 spuntato.
+  // Senza il FUP1, chi lavora tutti i giorni sui prospect ma non riapre il percorso
+  // risulterebbe "ferma".
+  const aggPercorso = p.agg ? new Date(p.agg).getTime() : null;
+  const aggFup = ultimoFupMs(fupMappa);
+  const aggMs = Math.max(aggPercorso || 0, aggFup || 0) || null;
   return {
     steps: p.steps,
     fatti,
     pct: Math.round(fatti / PERCORSO_CODICI.length * 100),
     fase: primaAperta ? primaAperta.n : 0, // 0 = completato
     inv: oggi.inv || 0,
-    fup: oggi.fup || 0,
-    settimana,
+    fup: fupOggi(fupMappa),
+    settimana: fupSettimana(fupMappa),
     aggMs,
     ferma: !aggMs || (Date.now() - aggMs) >= ORE_FERMA * 36e5,
   };
 }
 
 function quandoAggiornato(ms) {
-  if (!ms) return "Mai aggiornato";
+  if (!ms) return "Nessuna attivit\u00e0";
   const ore = (Date.now() - ms) / 36e5;
-  if (ore < 1) return "Aggiornato da poco";
-  if (ore < 24) { const h = Math.floor(ore); return "Aggiornato " + h + (h === 1 ? " ora fa" : " ore fa"); }
-  if (ore < 48) return "Aggiornato ieri";
-  return "Aggiornato " + Math.floor(ore / 24) + " giorni fa";
+  if (ore < 1) return "Attivo da poco";
+  if (ore < 24) { const h = Math.floor(ore); return "Attivo " + h + (h === 1 ? " ora fa" : " ore fa"); }
+  if (ore < 48) return "Attivo ieri";
+  return "Attivo " + Math.floor(ore / 24) + " giorni fa";
 }
 
 // Rilegge solo id + percorso dei membri, a blocchi (un URL con centinaia di id
@@ -151,6 +154,47 @@ async function caricaPercorsi(token, ids) {
     (righe || []).forEach(r => { out[r.id] = r.percorso; });
   }
   return out;
+}
+
+// FOLLOW-UP = FUP1 spuntati nei prospect, NON un contatore a mano (dal 18/12/2026).
+// Per ogni proprietario conta, giorno per giorno, i prospect con FUP1 nello storico a
+// quella data. `cs` (contiene) fa filtrare a Supabase solo i prospect che hanno un FUP1,
+// invece di scaricarli tutti. Esclusi i prospect in RIMBORSO, come in ogni altro conteggio.
+// Attenzione: la data nello storico la scrive today() di shared.jsx, che e' in UTC. Un FUP1
+// spuntato tra mezzanotte e l'una (le due d'estate) finisce sul giorno prima: e' lo stesso
+// comportamento del resto del CRM, qui non si corregge per non avere due date diverse.
+const FILTRO_FUP1 = encodeURIComponent(JSON.stringify([{ fase: "FUP1" }]));
+async function caricaFup1(token, userIds) {
+  const out = {}; // { userId: { "AAAA-MM-GG": n } }
+  for (let i = 0; i < userIds.length; i += 80) {
+    const blocco = userIds.slice(i, i + 80);
+    const res = await fetch(SB_URL + "/rest/v1/prospects?select=user_id,fase,storico&user_id=in.(" + blocco.join(",") + ")&storico=cs." + FILTRO_FUP1, {
+      headers: { apikey: SB_KEY, Authorization: "Bearer " + token },
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const righe = await res.json();
+    (righe || []).forEach(p => {
+      if (p.fase === "RIMBORSO") return;
+      const voce = (p.storico || []).find(s => s.fase === "FUP1");
+      if (!voce || !voce.data) return;
+      const perUtente = out[p.user_id] = out[p.user_id] || {};
+      perUtente[voce.data] = (perUtente[voce.data] || 0) + 1;
+    });
+  }
+  return out;
+}
+
+// Follow-up di un giorno e dei 7 giorni, da una mappa { "AAAA-MM-GG": n }.
+function fupOggi(mappa) { return (mappa || {})[giornoRoma()] || 0; }
+function fupSettimana(mappa) {
+  let n = 0;
+  for (let i = 0; i < 7; i++) if (((mappa || {})[giornoRomaFa(i)] || 0) >= OBIETTIVO_FUP) n++;
+  return n;
+}
+// Ultimo giorno con almeno un FUP1, come istante (mezzogiorno di quel giorno).
+function ultimoFupMs(mappa) {
+  const giorni = Object.keys(mappa || {}).sort();
+  return giorni.length ? new Date(giorni[giorni.length - 1] + "T12:00:00").getTime() : null;
 }
 
 const stileCard = { background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 14, padding: 16 };
@@ -229,6 +273,19 @@ function OnboardingPercorso({ auth, onUpdateProfile, previewMode, allProfiles, p
 function PercorsoPersona({ auth, onUpdateProfile, previewMode }) {
   const [dati, setDati] = useState(() => normalizzaPercorso(auth?.profile?.percorso));
   const [statoSalvataggio, setStatoSalvataggio] = useState("idle"); // idle | saving | saved | error
+  // FUP1 dei propri prospect, per giorno. null = in caricamento, "errore" = non letti.
+  const [fupMappa, setFupMappa] = useState(null);
+
+  // Si rilegge a ogni apertura della sezione: chi spunta un FUP1 nella griglia prospect e
+  // torna qui (il componente si rimonta cambiando sezione) vede gia' il numero aggiornato.
+  useEffect(() => {
+    if (!auth?.token || !auth?.userId) return;
+    let annullato = false;
+    caricaFup1(auth.token, [auth.userId])
+      .then(m => { if (!annullato) setFupMappa(m[auth.userId] || {}); })
+      .catch(() => { if (!annullato) setFupMappa("errore"); });
+    return () => { annullato = true; };
+  }, [auth?.token, auth?.userId]);
 
   // Ref, non state: il timer e il salvataggio leggono SEMPRE l'ultima versione dei dati
   // e l'ultima onUpdateProfile (che porta con se' il token, rinnovato ogni ora da App.jsx).
@@ -285,7 +342,7 @@ function PercorsoPersona({ auth, onUpdateProfile, previewMode }) {
   function cambiaContatore(chiave, delta) {
     const g = giornoRoma();
     aggiorna(p => {
-      const oggi = { inv: 0, fup: 0, ...(p.giorni[g] || {}) };
+      const oggi = { inv: 0, ...(p.giorni[g] || {}) };
       oggi[chiave] = Math.max(0, (oggi[chiave] || 0) + delta);
       return { ...p, giorni: { ...p.giorni, [g]: oggi } };
     });
@@ -295,7 +352,8 @@ function PercorsoPersona({ auth, onUpdateProfile, previewMode }) {
   const pctTot = Math.round(fattiTot / PERCORSO_CODICI.length * 100);
   const oggi = dati.giorni[giornoRoma()] || {};
   const inv = oggi.inv || 0;
-  const fup = oggi.fup || 0;
+  const fupPronti = fupMappa && fupMappa !== "errore";
+  const fup = fupPronti ? fupOggi(fupMappa) : 0;
 
   const etichettaSalvataggio = previewMode ? "Anteprima: non si salva nulla"
     : statoSalvataggio === "saving" ? "Salvataggio\u2026"
@@ -348,11 +406,14 @@ function PercorsoPersona({ auth, onUpdateProfile, previewMode }) {
           <div style={{ fontSize: 11, color: "var(--muted)", margin: "8px 0 4px" }}>Ogni giorno, dalla prima fase in poi</div>
           <ContatorePercorso label="Inviti" valore={inv}
             onMeno={() => cambiaContatore("inv", -1)} onPiu={() => cambiaContatore("inv", 1)} />
-          <ContatorePercorso label="Follow-up" valore={fup}
-            onMeno={() => cambiaContatore("fup", -1)} onPiu={() => cambiaContatore("fup", 1)}
-            nota={fup >= OBIETTIVO_FUP ? "Obiettivo di oggi raggiunto" : "Oggi: " + fup + " di " + OBIETTIVO_FUP + " (minimo " + OBIETTIVO_FUP + " al giorno)"}
-            notaOk={fup >= OBIETTIVO_FUP} />
-          <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 12 }}>I contatori ripartono da zero ogni giorno.</div>
+          <ContatorePercorso label="Follow-up" valore={fupPronti ? fup : "\u2013"}
+            sottotitolo="FUP1 segnati oggi nei tuoi prospect"
+            nota={fupMappa === "errore" ? "Non riesco a leggere i tuoi prospect, riprova pi\u00f9 tardi"
+              : !fupPronti ? "Carico\u2026"
+              : fup >= OBIETTIVO_FUP ? "Obiettivo di oggi raggiunto"
+              : "Oggi: " + fup + " di " + OBIETTIVO_FUP + " (minimo " + OBIETTIVO_FUP + " al giorno)"}
+            notaOk={fupPronti && fup >= OBIETTIVO_FUP} />
+          <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 12 }}>I numeri ripartono da zero ogni giorno.</div>
         </div>
       </div>
     </div>
@@ -388,16 +449,22 @@ function StepPercorso({ step, fatto, onToggle }) {
   );
 }
 
-function ContatorePercorso({ label, valore, onMeno, onPiu, nota, notaOk }) {
+// Con onMeno/onPiu e' un contatore a mano (Inviti); senza, mostra solo il numero
+// calcolato altrove (Follow-up, dai FUP1 dei prospect).
+function ContatorePercorso({ label, sottotitolo, valore, onMeno, onPiu, nota, notaOk }) {
   const stileBtn = { width: 44, height: 44, borderRadius: 10, border: "1px solid var(--border2)", background: "var(--bg2)", color: "var(--text)", fontSize: 20, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" };
+  const aMano = !!(onMeno && onPiu);
   return (
     <div style={{ background: "var(--bg3)", border: "1px solid var(--border2)", borderRadius: 10, padding: 12, marginTop: 10 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text)" }}>{label}</span>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minHeight: 44 }}>
+        <span>
+          <span style={{ display: "block", fontSize: 13, fontWeight: 700, color: "var(--text)" }}>{label}</span>
+          {sottotitolo && <span style={{ display: "block", fontSize: 11, color: "var(--muted)" }}>{sottotitolo}</span>}
+        </span>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <button onClick={onMeno} aria-label={"Togli uno da " + label} style={stileBtn}>{"\u2212"}</button>
+          {aMano && <button onClick={onMeno} aria-label={"Togli uno da " + label} style={stileBtn}>{"\u2212"}</button>}
           <span style={{ minWidth: 30, textAlign: "center", fontSize: 20, fontWeight: 900, color: "var(--text)" }}>{valore}</span>
-          <button onClick={onPiu} aria-label={"Aggiungi uno a " + label} style={stileBtn}>+</button>
+          {aMano && <button onClick={onPiu} aria-label={"Aggiungi uno a " + label} style={stileBtn}>+</button>}
         </span>
       </div>
       {nota && <div style={{ fontSize: 11, marginTop: 6, color: notaOk ? VERDE : "var(--muted)", fontWeight: notaOk ? 700 : 500 }}>{nota}</div>}
@@ -416,6 +483,7 @@ const FILTRI_TEAM = [
 
 function PercorsoTeam({ auth, membri }) {
   const [freschi, setFreschi] = useState(null);     // { id: percorso } riletti dal DB
+  const [fupPerUtente, setFupPerUtente] = useState({}); // { id: { giorno: n } } dai prospect
   const [caricamento, setCaricamento] = useState("idle"); // idle | loading | error
   const [filtro, setFiltro] = useState("tutti");
   const [cerca, setCerca] = useState("");
@@ -428,7 +496,10 @@ function PercorsoTeam({ auth, membri }) {
     if (!auth?.token || ids.length === 0) return;
     setCaricamento("loading");
     try {
-      setFreschi(await caricaPercorsi(auth.token, ids));
+      // In parallelo: percorsi (steps, inviti) e FUP1 dai prospect
+      const [percorsi, fup] = await Promise.all([caricaPercorsi(auth.token, ids), caricaFup1(auth.token, ids)]);
+      setFreschi(percorsi);
+      setFupPerUtente(fup);
       setCaricamento("idle");
     } catch (e) {
       setCaricamento("error"); // si resta sui dati di allProfiles (foto del login)
@@ -439,7 +510,7 @@ function PercorsoTeam({ auth, membri }) {
   useEffect(() => { ricarica(); }, [ids.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const righe = useMemo(() => membri.map(m => {
-    const r = riassuntoPercorso(freschi && m.id in freschi ? freschi[m.id] : m.percorso);
+    const r = riassuntoPercorso(freschi && m.id in freschi ? freschi[m.id] : m.percorso, fupPerUtente[m.id]);
     const attivo = !m.stato_membro || m.stato_membro === "attivo";
     return {
       ...r,
@@ -451,7 +522,7 @@ function PercorsoTeam({ auth, membri }) {
       // Rimborsati/mollati restano in lista ma fuori dai conteggi (stessa regola del resto del CRM)
       contaFerma: attivo && r.ferma,
     };
-  }), [membri, freschi, auth?.userId]);
+  }), [membri, freschi, fupPerUtente, auth?.userId]);
 
   const attivi = righe.filter(r => r.attivo);
   const okOggi = attivi.filter(r => r.fup >= OBIETTIVO_FUP).length;
