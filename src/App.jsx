@@ -1579,7 +1579,11 @@ export default function App() {
         const mine = buildFull(auth.userId);
         setDownline(mine);
       }
-    } catch(e) { showToast("Errore: "+e.message,"#ef4444"); }
+      // Esito esplicito: chi salva in silenzio (il percorso in Cliente.jsx) deve sapere se la
+      // scrittura e' andata, per non mostrare "Salvato" quando non lo e'. Gli altri chiamanti
+      // ignorano il valore di ritorno, quindi per loro non cambia nulla.
+      return true;
+    } catch(e) { showToast("Errore: "+e.message,"#ef4444"); return false; }
   }
 
   async function assignTeam(memberId, team) {
