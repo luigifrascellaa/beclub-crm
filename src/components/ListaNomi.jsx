@@ -32,11 +32,24 @@ async function sbFetch(path, opts = {}) {
   return text ? JSON.parse(text) : null;
 }
 
-const sbListaNomi = (tok, uid) => sbFetch("/rest/v1/lista_nomi?select=*&user_id=eq."+uid+"&order=created_at.desc", { _token:tok });
+// Lettura a pagine: Supabase restituisce al massimo 1000 righe per richiesta e taglia il resto
+// SENZA errore. Stessa logica di sbFetchTutto in App.jsx: ci si ferma su una pagina vuota, e
+// l'ordine finisce con id per restare stabile tra una pagina e l'altra.
+async function sbFetchNomiTutti(path, tok) {
+  const PAGINA = 1000;
+  const tutte = [];
+  for (let giri = 0; giri < 500; giri++) {
+    const righe = await sbFetch(path + "&order=created_at.desc,id&limit=" + PAGINA + "&offset=" + tutte.length, { _token:tok });
+    if (!righe || righe.length === 0) break;
+    tutte.push(...righe);
+  }
+  return tutte;
+}
+const sbListaNomi = (tok, uid) => sbFetchNomiTutti("/rest/v1/lista_nomi?select=*&user_id=eq."+uid, tok);
 // Liste della downline: si chiede "tutto tranne il mio" e il FILTRO VERO lo fa la policy RLS
 // (funzione downline_di su Supabase): restituisce solo le righe di chi sta sotto di te, per
 // sponsor o per albero. Nessun elenco di id costruito qui: niente da sbagliare lato frontend.
-const sbListaNomiTeam = (tok, uid) => sbFetch("/rest/v1/lista_nomi?select=*&user_id=neq."+uid+"&order=created_at.desc", { _token:tok });
+const sbListaNomiTeam = (tok, uid) => sbFetchNomiTutti("/rest/v1/lista_nomi?select=*&user_id=neq."+uid, tok);
 const sbInsertNome = (tok, row) => sbFetch("/rest/v1/lista_nomi", { method:"POST", _token:tok, body:JSON.stringify(row) });
 const sbUpdateNome = (tok, id, row) => sbFetch("/rest/v1/lista_nomi?id=eq."+id, { method:"PATCH", _token:tok, body:JSON.stringify(row) });
 const sbDeleteNome = (tok, id) => sbFetch("/rest/v1/lista_nomi?id=eq."+id, { method:"DELETE", _token:tok });

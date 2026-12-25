@@ -168,12 +168,18 @@ async function caricaFup1(token, userIds) {
   const out = {}; // { userId: { "AAAA-MM-GG": n } }
   for (let i = 0; i < userIds.length; i += 80) {
     const blocco = userIds.slice(i, i + 80);
-    const res = await fetch(SB_URL + "/rest/v1/prospects?select=user_id,fase,storico&user_id=in.(" + blocco.join(",") + ")&storico=cs." + FILTRO_FUP1, {
-      headers: { apikey: SB_KEY, Authorization: "Bearer " + token },
-    });
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    const righe = await res.json();
-    (righe || []).forEach(p => {
+    // A pagine: oltre 1000 righe Supabase taglia il resto senza errore (vedi sbFetchTutto in App.jsx)
+    const righe = [];
+    for (let giri = 0; giri < 500; giri++) {
+      const res = await fetch(SB_URL + "/rest/v1/prospects?select=user_id,fase,storico&user_id=in.(" + blocco.join(",") + ")&storico=cs." + FILTRO_FUP1 + "&order=id&limit=1000&offset=" + righe.length, {
+        headers: { apikey: SB_KEY, Authorization: "Bearer " + token },
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const pagina = await res.json();
+      if (!pagina || pagina.length === 0) break;
+      righe.push(...pagina);
+    }
+    righe.forEach(p => {
       if (p.fase === "RIMBORSO") return;
       const voce = (p.storico || []).find(s => s.fase === "FUP1");
       if (!voce || !voce.data) return;

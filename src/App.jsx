@@ -108,7 +108,9 @@ function staPerScadere(sessione) {
 const sbSignOut = (tok)            => sbFetch("/auth/v1/logout", { method:"POST", _token:tok });
 const sbResetPassword = (email)    => sbFetch("/auth/v1/recover?redirect_to="+encodeURIComponent(window.location.origin), { method:"POST", body:JSON.stringify({ email }) });
 const sbUpdatePasswordWithToken = (tok, newPassword) => sbFetch("/auth/v1/user", { method:"PUT", _token:tok, body:JSON.stringify({ password:newPassword }) });
-const sbList    = (tok, uid)       => sbFetch("/rest/v1/prospects?select=*&order=created_at.asc&user_id=eq."+uid, { _token:tok });
+// A pagine anche i prospect personali: oltre i 1000 Supabase taglia senza errore, e con
+// created_at.asc a sparire erano proprio gli ultimi inseriti.
+const sbList    = (tok, uid)       => sbFetchTutto("/rest/v1/prospects?select=*&user_id=eq."+uid, tok, "created_at.asc,id");
 const sbInsert  = (tok, row)       => sbFetch("/rest/v1/prospects", { method:"POST", _token:tok, body:JSON.stringify(row) });
 const sbUpdate  = (tok, id, row)   => sbFetch("/rest/v1/prospects?id=eq."+id, { method:"PATCH", _token:tok, body:JSON.stringify(row) });
 const sbDelete  = (tok, id)        => sbFetch("/rest/v1/prospects?id=eq."+id, { method:"DELETE", _token:tok });
@@ -126,13 +128,14 @@ const sbGetDownline     = (tok)             => sbFetch("/rest/v1/profiles?select
 // gli ultimi arrivati sparivano dal CRM: nuovi iscritti assenti da Membri, prospect di un membro
 // invisibili al suo upline. Qui si chiede pagina dopo pagina finche' arriva una pagina vuota
 // (non "finche' una pagina e' corta": se Max rows e' piu' basso di PAGINA ci si fermerebbe
-// troppo presto). order=id rende l'ordine stabile tra una pagina e l'altra.
-async function sbFetchTutto(path, tok) {
+// troppo presto). L'ordine deve essere stabile tra una pagina e l'altra: chi passa un `ordine`
+// diverso lo faccia SEMPRE finire con id (un import di massa ha created_at identici).
+async function sbFetchTutto(path, tok, ordine = "id") {
   const PAGINA = 1000;
   const tutte = [];
   let offset = 0;
   for (let giri = 0; giri < 500; giri++) {
-    const righe = await sbFetch(path + (path.includes("?") ? "&" : "?") + "order=id&limit=" + PAGINA + "&offset=" + offset, { _token:tok });
+    const righe = await sbFetch(path + (path.includes("?") ? "&" : "?") + "order=" + ordine + "&limit=" + PAGINA + "&offset=" + offset, { _token:tok });
     if (!righe || righe.length === 0) break;
     tutte.push(...righe);
     offset += righe.length;
